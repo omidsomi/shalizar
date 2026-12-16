@@ -1,0 +1,66 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+
+env:
+  EAS_NO_VCS: '1'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download project
+        uses: actions/checkout@v4
+
+      - name: Use Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Install EAS CLI with npm
+        run: npm install --global eas-cli@latest --no-audit --no-fund
+
+      - name: Start EAS Android build
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: eas build --platform android --profile preview --non-interactive
+
+      - name: Find completed APK
+        id: url
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          echo "Waiting for the APK build to finish..."
+          URL=""
+          for i in $(seq 1 60); do
+            STATUS=$(eas build:list --platform android --limit 1 --json --non-interactive)
+            BUILD_STATUS=$(echo "$STATUS" | jq -r '.[0].status')
+            URL=$(echo "$STATUS" | jq -r '.[0].artifacts.buildUrl // empty')
+            echo "Check $i: status=$BUILD_STATUS"
+            if [ "$BUILD_STATUS" = "FINISHED" ] && [ -n "$URL" ]; then
+              break
+            fi
+            if [ "$BUILD_STATUS" = "ERRORED" ] || [ "$BUILD_STATUS" = "CANCELED" ]; then
+              echo "The EAS build did not finish successfully."
+              exit 1
+            fi
+            sleep 30
+          done
+          if [ -z "$URL" ]; then
+            echo "No APK download URL was found."
+            exit 1
+          fi
+          echo "apk_url=$URL" >> "$GITHUB_OUTPUT"
+
+      - name: Download APK
+        run: curl --fail --location --retry 3 -o shalizar-app.apk "${{ steps.url.outputs.apk_url }}"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: shalizar-apk
+          path: shalizar-app.apk
